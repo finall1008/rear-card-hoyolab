@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Generate the offline classic-script payload from the unmodified upstream PNGs.
+// Generate the offline classic-script payload from the card PNGs (resized to 80px for the small in-card icon slots to keep the live-content payload compact).
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
