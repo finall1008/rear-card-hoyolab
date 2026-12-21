@@ -389,7 +389,7 @@ async function loadState() {
     await getState();
     clearActionError();
     setLive('');
-    migrateStoredBackgrounds();
+    prepareStoredBackgrounds();
   } catch (error) {
     showActionError(error, 'state');
     setLive('尚未读到状态。');
@@ -943,8 +943,9 @@ const BACKGROUND_ITEMS = [
   { id: 'zzz', name: '绝区零', hint: '默认：绝区零角色图' },
 ];
 const BACKGROUND_DEFAULT_MODES = { home: 'default', genshin: 'default', hsr: 'default', zzz: 'default' };
-const MAX_BACKGROUND_SHARP = 60 * 1024;
-const MAX_BACKGROUND_BLUR = 12 * 1024;
+const MAX_BACKGROUND_SHARP = 180 * 1024;
+const MAX_BACKGROUND_BLUR = 30 * 1024;
+const MAX_APPEARANCE_CHARS = 400 * 1024;
 const backgroundCache = {};
 const backgroundLoading = new Set();
 const backgroundBusy = new Set();
@@ -1061,7 +1062,7 @@ function backgroundBlur(canvas, outW, outH) {
   }
   let quality = 0.62;
   let url = blur.toDataURL('image/jpeg', quality);
-  while (url.length > MAX_BACKGROUND_BLUR && quality > 0.16) {
+  while (url.length > MAX_BACKGROUND_BLUR && quality > 0.4) {
     quality -= 0.06;
     url = blur.toDataURL('image/jpeg', quality);
   }
@@ -1090,8 +1091,8 @@ function encodeBackgroundImage(image) {
   ctx.drawImage(image, (iw - cropW) / 2, (ih - cropH) / 2, cropW, cropH, 0, 0, outW, outH);
   let quality = 0.82;
   let custom = canvas.toDataURL('image/jpeg', quality);
-  while (custom.length > MAX_BACKGROUND_SHARP && quality > 0.12) {
-    quality -= 0.06;
+  while (custom.length > MAX_BACKGROUND_SHARP && quality > 0.4) {
+    quality -= 0.08;
     custom = canvas.toDataURL('image/jpeg', quality);
   }
   if (custom.length > MAX_BACKGROUND_SHARP) throw new Error('图片压缩后仍然过大，请换一张。');
@@ -1116,50 +1117,97 @@ function prepareBackgroundFile(file) {
   });
 }
 
-let backgroundMigrationStarted = false;
-function decodeBackgroundImage(src) {
+let backgroundPrepareStarted = false;
+function loadBackgroundImageElement(src) {
   return new Promise((resolve, reject) => {
     const image = new Image();
-    image.onload = () => {
-      try { resolve(encodeBackgroundImage(image)); } catch (error) { reject(error); }
-    };
-    image.onerror = () => reject(new Error('旧背景图无法解码。'));
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('图片无法解码，请换一张。'));
     image.src = src;
   });
 }
-
-// Older versions allowed 180K+30K per page; such four pages cannot fit the
-// shared snapshot, so recompress them once when the settings page opens.
-async function migrateStoredBackgrounds() {
-  if (backgroundMigrationStarted) return;
-  backgroundMigrationStarted = true;
+function appearanceChars(revision, pages) {
+  return JSON.stringify({ revision, pages }).length;
+}
+async function recompressPage(item) {
+  const image = await loadBackgroundImageElement(item.custom);
+  const width = Number(item.width) || image.naturalWidth || image.width;
+  const height = Number(item.height) || image.naturalHeight || image.height;
+  if (!width || !height) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(image, 0, 0, width, height);
+  let sharp = canvas.toDataURL('image/jpeg', 0.5);
+  if (sharp.length >= item.custom.length || sharp.length > MAX_BACKGROUND_SHARP) sharp = canvas.toDataURL('image/jpeg', 0.4);
+  if (sharp.length >= item.custom.length || sharp.length > MAX_BACKGROUND_SHARP) return null;
+  const blur = backgroundBlur(canvas, width, height);
+  if (!blur || blur.length > MAX_BACKGROUND_BLUR) return null;
+  return { custom: sharp, customBlur: blur, width, height, ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}) };
+}
+async function fitPages(pages) {
+  const working = {};
+  for (const key of Object.keys(pages)) working[key] = { ...pages[key] };
+  const revision = Date.now();
+  if (appearanceChars(revision, working) <= MAX_APPEARANCE_CHARS) return { pages: working, changed: false };
   let changed = false;
+  for (const key of Object.keys(working)) {
+    let reduced = null;
+    try { reduced = await recompressPage(working[key]); } catch (_) { reduced = null; }
+    if (!reduced || reduced.custom.length >= working[key].custom.length) continue;
+    working[key] = reduced;
+    changed = true;
+    if (appearanceChars(revision, working) <= MAX_APPEARANCE_CHARS) return { pages: working, changed };
+  }
+  if (appearanceChars(revision, working) > MAX_APPEARANCE_CHARS) {
+    throw new Error('背景与卡片快照合计超过上限，请减少图片或选择更易压缩的图片。');
+  }
+  return { pages: working, changed };
+}
+async function readStoredPage(page) {
+  if (backgroundCache[page]) return backgroundCache[page];
   try {
-    for (const item of BACKGROUND_ITEMS) {
-      if (backgroundModes()[item.id] !== 'custom') continue;
-      let payload;
-      try { payload = await fetchJson('GET', `/api/background/${item.id}`, undefined, 15000); }
-      catch (_) { continue; }
-      const value = payload && payload.value;
-      if (!value || typeof value.custom !== 'string' || !value.custom) continue;
-      const customOk = value.custom.length <= MAX_BACKGROUND_SHARP;
-      const blurOk = typeof value.customBlur === 'string' && value.customBlur.length <= MAX_BACKGROUND_BLUR;
-      if (customOk && blurOk) { backgroundCache[item.id] = value; continue; }
-      try {
-        const encoded = await decodeBackgroundImage(value.custom);
-        await post('/api/background', { page: item.id, mode: 'custom', ...encoded }, 30000);
-        backgroundCache[item.id] = encoded;
-        changed = true;
-      } catch (_) { /* leave this page for manual re-selection */ }
-    }
-    if (changed) {
-      renderBackgrounds();
-      setLive('旧背景图已自动压缩并同步到卡片。');
-      if (typeof bridge !== 'undefined' && bridge.card && typeof bridge.card.requestRefresh === 'function') {
-        try { await Promise.resolve(bridge.card.requestRefresh()); } catch (_) { /* saved snapshot still applies */ }
-      }
-    }
-  } catch (_) { /* best-effort migration; user can re-select the image */ }
+    const payload = await fetchJson('GET', `/api/background/${page}`, undefined, 15000);
+    if (payload && payload.value) { backgroundCache[page] = payload.value; return payload.value; }
+  } catch (_) { /* missing page */ }
+  return null;
+}
+async function readAllPages(modes) {
+  const pages = {};
+  for (const item of BACKGROUND_ITEMS) {
+    if (modes[item.id] !== 'custom') continue;
+    const value = await readStoredPage(item.id);
+    if (value && typeof value.custom === 'string' && value.custom) pages[item.id] = value;
+  }
+  return pages;
+}
+async function persistPages(pages, modes, okMessage) {
+  const fitted = await fitPages(pages);
+  const payload = await post('/api/backgrounds', { pages: fitted.pages, modes }, 30000);
+  for (const item of BACKGROUND_ITEMS) {
+    if (modes[item.id] === 'custom' && fitted.pages[item.id]) backgroundCache[item.id] = fitted.pages[item.id];
+    else delete backgroundCache[item.id];
+  }
+  if (payload && payload.settings) model.settings = payload.settings;
+  setLive(okMessage);
+  if (typeof bridge !== 'undefined' && bridge.card && typeof bridge.card.requestRefresh === 'function') {
+    try { await Promise.resolve(bridge.card.requestRefresh()); } catch (_) { /* snapshot is saved */ }
+  }
+  return fitted.changed;
+}
+async function prepareStoredBackgrounds() {
+  if (backgroundPrepareStarted) return;
+  backgroundPrepareStarted = true;
+  try {
+    const modes = backgroundModes();
+    const pages = await readAllPages(modes);
+    if (appearanceChars(Date.now(), pages) <= MAX_APPEARANCE_CHARS) { renderBackgrounds(); return; }
+    const changed = await persistPages(pages, modes, '背景已同步到卡片。');
+    if (changed) setLive('旧背景图已自动压缩并同步到卡片。');
+    renderBackgrounds();
+  } catch (_) { /* best-effort; user can re-select */ }
 }
 
 async function saveBackground(page, mode, value) {
@@ -1168,14 +1216,17 @@ async function saveBackground(page, mode, value) {
   renderBackgrounds();
   setLive(mode === 'custom' ? '正在保存自定义背景…' : '正在恢复默认背景…');
   try {
-    const body = { page, mode, ...(value || {}) };
-    await post('/api/background', body, 30000);
-    if (mode === 'custom' && value) backgroundCache[page] = value;
-    else delete backgroundCache[page];
-    setLive('背景已保存。');
-    if (typeof bridge !== 'undefined' && bridge.card && typeof bridge.card.requestRefresh === 'function') {
-      try { await Promise.resolve(bridge.card.requestRefresh()); } catch (_) { /* snapshot is saved; repaint is best-effort */ }
+    const modes = { ...backgroundModes(), [page]: mode };
+    const pages = {};
+    for (const item of BACKGROUND_ITEMS) {
+      if (item.id === page) {
+        if (mode === 'custom' && value) pages[item.id] = value;
+      } else if (modes[item.id] === 'custom') {
+        const existing = await readStoredPage(item.id);
+        if (existing && typeof existing.custom === 'string' && existing.custom) pages[item.id] = existing;
+      }
     }
+    await persistPages(pages, modes, '背景已保存。');
   } catch (error) {
     showActionError(error, 'background', { page, mode, value: mode === 'custom' ? value : null });
     setLive('背景保存未完成。');

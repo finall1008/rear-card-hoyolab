@@ -14,8 +14,8 @@
 {
   "id": "dev.finall.hoyolab",
   "name": "米游社",
-  "version": "0.1.13",
-  "versionCode": 14,
+  "version": "0.1.14",
+  "versionCode": 15,
   "apiVersion": 2,
   "author": "finall1008",
   "capabilities": ["network", "storage"],
@@ -31,7 +31,7 @@ npm --prefix tools/card-build ci
 node scripts/build-home-assets.mjs
 npm run build:bridge
 node scripts/build-module.mjs
-node tools/card-build/bin/card-build.js dist/module dist/rear-card-hoyolab-0.1.13.zip
+node tools/card-build/bin/card-build.js dist/module dist/rear-card-hoyolab-0.1.14.zip
 ```
 
 构建过程：

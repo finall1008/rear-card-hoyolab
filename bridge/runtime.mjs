@@ -5,9 +5,10 @@ import { initialState } from '../lib/state.mjs';
 import { GAMES, HoyoError, errorJSON } from '../lib/hoyo.mjs';
 import { buildCardSnapshot } from '../lib/card-state.mjs';
 import {
-  BACKGROUND_PAGES, BACKGROUND_REVISION_KEY, backgroundStorageKey, defaultBackgroundModes,
-  isBackgroundPage, selectSnapshotBackgrounds, validateBackgroundInput,
+  BACKGROUND_PAGES, BACKGROUND_REVISION_KEY, backgroundStorageKey,
+  isBackgroundPage, validateBackgroundInput,
 } from '../lib/backgrounds.mjs';
+import { readStoredAppearance } from '../lib/appearance.mjs';
 
 const IDENTITY = 'hoyolab.identity';
 const AUTH = 'hoyolab.auth';
@@ -99,28 +100,12 @@ export class BridgeStore {
   async flush() { await this.queue; }
 }
 
-// Settings pages have no synchronous readSnapshot(); build the appearance from
-// shared storage so every publish carries the current bounded background set.
 async function readCardAppearance(bridge, db, options = {}) {
-  const modes = defaultBackgroundModes(db.settings?.backgrounds);
-  const stored = {};
-  for (const page of BACKGROUND_PAGES) {
-    if (modes[page] !== 'custom') continue;
-    const value = await bridge.storage.get(backgroundStorageKey(page));
-    if (value && typeof value === 'object' && typeof value.custom === 'string' && value.custom) stored[page] = value;
-  }
   const storedPage = await bridge.storage.get(CARD_PAGE_KEY);
   const page = Number.isInteger(options.page) ? options.page
     : (Number.isInteger(storedPage) && storedPage >= 0 && storedPage <= 4 ? storedPage : undefined);
-  const revision = Number(await bridge.storage.get(BACKGROUND_REVISION_KEY));
-  const effectiveModes = { ...modes };
-  for (const key of BACKGROUND_PAGES) effectiveModes[key] = stored[key] ? 'custom' : 'default';
-  return {
-    backgrounds: selectSnapshotBackgrounds(stored, { page, preferred: options.preferred }),
-    backgroundModes: effectiveModes,
-    backgroundsRevision: Number.isFinite(revision) ? revision : 0,
-    ...(page === undefined ? {} : { page }),
-  };
+  const appearance = await readStoredAppearance(bridge, db.settings, { page, preferred: options.preferred });
+  return { appearance, ...(page === undefined ? {} : { page }) };
 }
 
 async function publishSnapshot(bridge, db, options = {}) {
@@ -163,13 +148,32 @@ export async function createBridgeRuntime(bridge, options = {}) {
           await bridge.storage.set(BACKGROUND_REVISION_KEY, Math.max(Date.now(), previousRevision + 1));
           service.settings({ backgrounds: { [validated.page]: validated.mode } });
         },
+        '/api/backgrounds': async () => {
+          const inputModes = body.modes && typeof body.modes === 'object' ? body.modes : {};
+          const inputPages = body.pages && typeof body.pages === 'object' ? body.pages : {};
+          const modes = {};
+          for (const page of BACKGROUND_PAGES) {
+            const mode = inputModes[page] === 'custom' ? 'custom' : 'default';
+            modes[page] = mode;
+            const key = backgroundStorageKey(page);
+            if (mode === 'default') await bridge.storage.remove(key);
+            else {
+              const raw = inputPages[page];
+              const validated = validateBackgroundInput({ ...(raw || {}), page, mode: 'custom' });
+              await bridge.storage.set(key, validated.value);
+            }
+          }
+          const previousRevision = Number(await bridge.storage.get(BACKGROUND_REVISION_KEY)) || 0;
+          await bridge.storage.set(BACKGROUND_REVISION_KEY, Math.max(Date.now(), previousRevision + 1));
+          service.settings({ backgrounds: modes });
+        },
         '/api/notes/refresh': () => service.refresh(body.game), '/api/account/remove': () => service.remove(),
       };
       if (method !== 'POST' || !actions[path]) throw new HoyoError('bridge', 'NOT_FOUND', '未知模块操作。');
       const beforeOwner = stamp(service.db);
       await actions[path]();
       await store.flush();
-      if (['/api/account/remove', '/api/settings', '/api/notes/refresh', '/api/background'].includes(path) || stamp(service.db) !== beforeOwner) {
+      if (['/api/account/remove', '/api/settings', '/api/notes/refresh', '/api/background', '/api/backgrounds'].includes(path) || stamp(service.db) !== beforeOwner) {
         const preferred = path === '/api/background' && isBackgroundPage(body.page) ? [body.page] : [];
         await publishSnapshot(bridge, service.db, { preferred });
       }

@@ -1,14 +1,11 @@
 /**
- * 背屏模块入口：与 tools/card-build 打包约定一致的经典脚本入口。
- * 宿主运行时以 (function(Promise){ ... }) 形式执行本文件，并把兼容的 Promise
- * 作为参数注入；文件内不得使用顶层 await，异步启动走 Promise 链。
- *
- * 注意：本文件经 esbuild 打包成 iife 后交给 card-build 编译 async→generator，
- * 因此这里可以正常写 async/await，但不要引入 ESM 语法残留到产物里。
+ * 背屏模块入口：经典脚本，经 esbuild 打包后交给 card-build 编译 async/await。
+ * 外观沿用 t3code 的共享快照模式：设置页把完整外观写入快照，卡片只同步快照，
+ * 不再从 storage 回读背景图片。
  */
 import '../card/card.js';
 import '../card/home-assets.js';
-import { BACKGROUND_PAGES, selectSnapshotBackgrounds } from '../lib/backgrounds.mjs';
+import { BACKGROUND_PAGES } from '../lib/backgrounds.mjs';
 import { bridgeCardProvider } from './card-provider.mjs';
 
 (function () {
@@ -29,7 +26,6 @@ import { bridgeCardProvider } from './card-provider.mjs';
     var canvas = null;
     if (typeof document !== 'undefined') {
       canvas = document.getElementById('rear');
-      // 活体载体的 canvas 名由目标卡片 id 映射而来；getElementById 兜底为唯一 canvas。
       if (!canvas && document.getElementsByTagName) {
         var list = document.getElementsByTagName('canvas');
         if (list && list.length) canvas = list[0];
@@ -40,7 +36,6 @@ import { bridgeCardProvider } from './card-provider.mjs';
       return;
     }
     if (typeof bridge === 'undefined' || !bridge.card) {
-      // 没有模块载体的桥时仍然挂载，显示空态而不是白屏。
       globalThis.HoyoCard.mount({
         canvas: canvas,
         initialSnapshot: null,
@@ -54,9 +49,7 @@ import { bridgeCardProvider } from './card-provider.mjs';
     var loadedBackgrounds = {};
     var currentPage = 1;
     var pageRevision = 0;
-    var backgroundReadTokens = {};
-    var backgroundsRevision = 0;
-    var backgroundsSignature = '';
+    var appearanceSignature = '';
     var dataSignature = '';
 
     function pageKey(pageIndex) {
@@ -68,11 +61,6 @@ import { bridgeCardProvider } from './card-provider.mjs';
       return typeof value.custom === 'string' && value.custom ? value : null;
     }
 
-    function snapshotRevision(snapshot) {
-      var value = snapshot && Number(snapshot.backgroundsRevision);
-      return typeof value === 'number' && isFinite(value) ? value : 0;
-    }
-
     function snapshotDataSignature(snapshot) {
       if (!snapshot || typeof snapshot !== 'object') return '';
       return JSON.stringify([
@@ -82,104 +70,57 @@ import { bridgeCardProvider } from './card-provider.mjs';
       ]);
     }
 
-    // Compare image descriptors instead of stringifying the base64 payload every frame.
-    function snapshotAppearanceSignature(snapshot) {
-      if (!snapshot || typeof snapshot !== 'object') return '';
-      var modes = snapshot.backgroundModes && typeof snapshot.backgroundModes === 'object' ? snapshot.backgroundModes : null;
-      var raw = snapshot.backgrounds && typeof snapshot.backgrounds === 'object' ? snapshot.backgrounds : null;
-      var text = snapshotRevision(snapshot) + '|';
-      for (var mi = 0; mi < BACKGROUND_PAGES.length; mi++) {
-        var modeKey = BACKGROUND_PAGES[mi];
-        var mode = modes && (modes[modeKey] === 'custom' || modes[modeKey] === 'default') ? modes[modeKey] : '?';
-        text += modeKey + ':' + mode + ',';
+    function appearanceOf(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return { revision: 0, pages: {}, signature: '' };
+      if (snapshot.appearance && typeof snapshot.appearance === 'object') {
+        var raw = snapshot.appearance.pages && typeof snapshot.appearance.pages === 'object' ? snapshot.appearance.pages : {};
+        var revision = Number(snapshot.appearance.revision);
+        if (!isFinite(revision)) revision = 0;
+        var pages = {};
+        var signature = revision + '|';
+        for (var i = 0; i < BACKGROUND_PAGES.length; i++) {
+          var key = BACKGROUND_PAGES[i];
+          var value = validBackground(raw[key]);
+          if (!value) continue;
+          pages[key] = value;
+          signature += key + ':' + value.custom.length + ':'
+            + (typeof value.customBlur === 'string' ? value.customBlur.length : 0) + ':'
+            + (typeof value.updatedAt === 'string' ? value.updatedAt : '') + ';';
+        }
+        return { revision: revision, pages: pages, signature: signature };
       }
-      text += '|';
-      for (var bi = 0; bi < BACKGROUND_PAGES.length; bi++) {
-        var key = BACKGROUND_PAGES[bi];
-        var value = validBackground(raw && raw[key]);
-        if (!value) continue;
-        text += key + ':' + value.custom.length + ':'
-          + (typeof value.customBlur === 'string' ? value.customBlur.length : 0) + ':'
-          + (typeof value.updatedAt === 'string' ? value.updatedAt : '') + ';';
+      // Legacy snapshots from older releases: backgrounds map + modes + revision.
+      var legacyRaw = snapshot.backgrounds && typeof snapshot.backgrounds === 'object' ? snapshot.backgrounds : {};
+      var legacyModes = snapshot.backgroundModes && typeof snapshot.backgroundModes === 'object' ? snapshot.backgroundModes : null;
+      var legacyRev = Number(snapshot.backgroundsRevision);
+      if (!isFinite(legacyRev)) legacyRev = 0;
+      var legacyPages = {};
+      var legacySig = legacyRev + '|';
+      for (var j = 0; j < BACKGROUND_PAGES.length; j++) {
+        var legacyKey = BACKGROUND_PAGES[j];
+        if (legacyModes && legacyModes[legacyKey] === 'default') continue;
+        var legacyValue = validBackground(legacyRaw[legacyKey]);
+        if (!legacyValue) continue;
+        legacyPages[legacyKey] = legacyValue;
+        legacySig += legacyKey + ':' + legacyValue.custom.length + ':'
+          + (typeof legacyValue.customBlur === 'string' ? legacyValue.customBlur.length : 0) + ':'
+          + (typeof legacyValue.updatedAt === 'string' ? legacyValue.updatedAt : '') + ';';
       }
-      return text;
+      return { revision: legacyRev, pages: legacyPages, signature: legacySig };
     }
 
-    function adoptSnapshotBackgrounds(snapshot) {
-      var raw = snapshot && snapshot.backgrounds && typeof snapshot.backgrounds === 'object' ? snapshot.backgrounds : {};
-      var modes = snapshot && snapshot.backgroundModes && typeof snapshot.backgroundModes === 'object' ? snapshot.backgroundModes : null;
+    function adoptAppearance(snapshot) {
+      var appearance = appearanceOf(snapshot);
       for (var i = 0; i < BACKGROUND_PAGES.length; i++) {
         var key = BACKGROUND_PAGES[i];
-        var value = modes && modes[key] === 'default' ? null : validBackground(raw[key]);
-        if (value) loadedBackgrounds[key] = value;
+        if (appearance.pages[key]) loadedBackgrounds[key] = appearance.pages[key];
         else delete loadedBackgrounds[key];
       }
+      appearanceSignature = appearance.signature;
     }
 
-    adoptSnapshotBackgrounds(cachedSnapshot);
-    backgroundsRevision = snapshotRevision(cachedSnapshot);
-    backgroundsSignature = snapshotAppearanceSignature(cachedSnapshot);
+    adoptAppearance(cachedSnapshot);
     dataSignature = snapshotDataSignature(cachedSnapshot);
-
-    // Read one page per bridge batch; four large values in one batch can be dropped.
-    function refreshBackgrounds(pageIndex) {
-      var page = pageKey(pageIndex);
-      var token = (backgroundReadTokens[page] || 0) + 1;
-      backgroundReadTokens[page] = token;
-      return bridge.storage.get('hoyolab.background.' + page).then(function (value) {
-        if (backgroundReadTokens[page] !== token) return;
-        var normalized = validBackground(value);
-        if (normalized) loadedBackgrounds[page] = normalized;
-        else delete loadedBackgrounds[page];
-        controller.setBackgrounds(loadedBackgrounds);
-        persistPageBackground(page);
-      }).catch(function (error) {
-        if (backgroundReadTokens[page] === token) fail('背景读取失败: ' + error);
-      });
-    }
-
-    // Keep the shared snapshot's first-frame cache in sync with the active page's
-    // freshly read background. Skip writes when a newer appearance revision landed
-    // while this storage read was in flight.
-    function persistPageBackground(page) {
-      if (typeof bridge.card.readSnapshot !== 'function' || typeof bridge.card.saveSnapshot !== 'function') return;
-      var latest = bridge.card.readSnapshot();
-      if (!latest || typeof latest !== 'object') return;
-      if (snapshotRevision(latest) !== backgroundsRevision) {
-        applySharedSnapshot(false);
-        return;
-      }
-      var latestBackgrounds = latest.backgrounds && typeof latest.backgrounds === 'object' ? latest.backgrounds : {};
-      var merged = {};
-      for (var i = 0; i < BACKGROUND_PAGES.length; i++) {
-        var existing = validBackground(latestBackgrounds[BACKGROUND_PAGES[i]]);
-        if (existing) merged[BACKGROUND_PAGES[i]] = existing;
-      }
-      var readValue = validBackground(loadedBackgrounds[page]);
-      var mergedValue = validBackground(merged[page]);
-      var changed = readValue
-        ? !mergedValue || mergedValue.custom !== readValue.custom || mergedValue.customBlur !== readValue.customBlur
-        : !!mergedValue;
-      if (readValue) merged[page] = readValue;
-      else delete merged[page];
-      if (!changed) {
-        backgroundsSignature = snapshotAppearanceSignature(latest);
-        backgroundsRevision = snapshotRevision(latest);
-        return;
-      }
-      var next = {};
-      for (var key in latest) {
-        if (Object.prototype.hasOwnProperty.call(latest, key)) next[key] = latest[key];
-      }
-      var selected = selectSnapshotBackgrounds(merged, { page: currentPage, preferred: [page] });
-      if (Object.keys(selected).length) next.backgrounds = selected;
-      else delete next.backgrounds;
-      next.backgroundsRevision = snapshotRevision(latest);
-      backgroundsSignature = snapshotAppearanceSignature(next);
-      backgroundsRevision = snapshotRevision(next);
-      var pending = bridge.card.saveSnapshot(next);
-      if (pending && pending.catch) pending.catch(function (error) { fail('背景快照保存失败: ' + error); });
-    }
 
     function savePage() {
       if (bridge.card.saveSnapshot) {
@@ -191,7 +132,6 @@ import { bridgeCardProvider } from './card-provider.mjs';
           }
         }
         next.page = currentPage;
-        // The host updates its local snapshot synchronously, before sleep.
         var pending = bridge.card.saveSnapshot(next);
         if (pending && pending.catch) pending.catch(function (error) { fail('页码快照保存失败: ' + error); });
       }
@@ -216,15 +156,12 @@ import { bridgeCardProvider } from './card-provider.mjs';
     function applyRefreshedSnapshot(snapshot) {
       if (snapshot && typeof snapshot === 'object') {
         dataSignature = snapshotDataSignature(snapshot);
-        var nextAppearance = snapshotAppearanceSignature(snapshot);
-        if (nextAppearance !== backgroundsSignature) {
-          backgroundsSignature = nextAppearance;
-          backgroundsRevision = snapshotRevision(snapshot);
-          adoptSnapshotBackgrounds(snapshot);
+        var appearance = appearanceOf(snapshot);
+        if (appearance.signature !== appearanceSignature) {
+          adoptAppearance(snapshot);
           controller.setBackgrounds(loadedBackgrounds);
         }
       }
-      refreshBackgrounds(currentPage);
       return snapshot;
     }
 
@@ -240,7 +177,6 @@ import { bridgeCardProvider } from './card-provider.mjs';
         currentPage = page;
         pageRevision++;
         savePage();
-        refreshBackgrounds(page);
       },
       onStatus: function () {},
     });
@@ -248,8 +184,6 @@ import { bridgeCardProvider } from './card-provider.mjs';
       var initialPage = controller.getState().page;
       if (typeof initialPage === 'number' && initialPage >= 0) currentPage = initialPage;
     } catch (_) { /* keep home */ }
-    refreshBackgrounds(currentPage);
-    if (currentPage !== 0 && !loadedBackgrounds.home) refreshBackgrounds(0);
     if (!cachedSnapshot || cachedSnapshot.page === undefined) {
       var initialPageRevision = pageRevision;
       bridge.storage.get(CARD_PAGE_KEY).then(function (value) {
@@ -258,9 +192,6 @@ import { bridgeCardProvider } from './card-provider.mjs';
       }).catch(function (error) { fail('页码读取失败: ' + error); });
     }
 
-    // Shared snapshot updates arrive synchronously in localStorage from the host.
-    // Read them on refresh notifications, visible-frame polling and AOD resume so
-    // settings-page background changes apply without re-running the card script.
     function applySharedSnapshot(force) {
       if (typeof bridge.card.readSnapshot !== 'function') return;
       var next = bridge.card.readSnapshot();
@@ -270,15 +201,11 @@ import { bridgeCardProvider } from './card-provider.mjs';
         dataSignature = nextData;
         controller.setSnapshot(next);
       }
-      var nextAppearance = snapshotAppearanceSignature(next);
-      var appearanceChanged = nextAppearance !== backgroundsSignature;
-      if (appearanceChanged) {
-        backgroundsSignature = nextAppearance;
-        backgroundsRevision = snapshotRevision(next);
-        adoptSnapshotBackgrounds(next);
+      var appearance = appearanceOf(next);
+      if (appearance.signature !== appearanceSignature) {
+        adoptAppearance(next);
         controller.setBackgrounds(loadedBackgrounds);
       }
-      if (appearanceChanged || force) refreshBackgrounds(currentPage);
     }
 
     if (typeof bridge.card.onRefresh === 'function') {

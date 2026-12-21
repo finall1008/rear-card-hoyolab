@@ -87,15 +87,12 @@ test('background changes publish bounded appearance snapshot without settings re
   await runtime.request('POST', '/api/background', { page: 'genshin', mode: 'custom', custom, customBlur, width: 912, height: 596 });
   const saved = snapshots.at(-1);
   assert.equal(saved.page, 2);
-  assert.equal(saved.backgrounds.genshin.custom, custom);
-  assert.equal(saved.backgroundModes.genshin, 'custom');
-  assert.equal(saved.backgroundModes.home, 'default');
-  assert.equal(saved.backgroundsRevision, data.get('hoyolab.backgrounds.revision'));
+  assert.equal(saved.appearance.pages.genshin.custom, custom);
+  assert.equal(saved.appearance.revision, data.get('hoyolab.backgrounds.revision'));
   await runtime.request('POST', '/api/background', { page: 'genshin', mode: 'default' });
   const reset = snapshots.at(-1);
-  assert.equal(reset.backgrounds.genshin, undefined);
-  assert.equal(reset.backgroundModes.genshin, 'default');
-  assert.ok(reset.backgroundsRevision > saved.backgroundsRevision);
+  assert.equal(reset.appearance.pages.genshin, undefined);
+  assert.ok(reset.appearance.revision > saved.appearance.revision);
   assertPublic(reset);
 });
 test('bridge transport uses native request with explicit Cookie/DS, not Profile cookies or fetch', async () => {
