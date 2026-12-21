@@ -13,10 +13,10 @@ const bridgeDist = path.join(root, 'dist', 'bridge');
 export const MODULE_MANIFEST = {
   id: 'dev.finall.hoyolab',
   name: '米游社',
-  version: '0.1.8',
-  versionCode: 9,
+  version: '0.1.9',
+  versionCode: 10,
   apiVersion: 2,
-  description: '米游社五页背屏卡片：简洁体力、三游戏总览与详情，支持平滑翻页、页码记忆、下拉刷新与后台定时更新。',
+  description: '米游社五页背屏卡片：简洁体力、三游戏总览与详情，支持平滑翻页、页码记忆、自定义背景即时生效、下拉刷新与后台定时更新。',
   author: 'finall1008',
   capabilities: ['network', 'storage'],
   background: { intervalMinutes: 15 },

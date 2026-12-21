@@ -1125,7 +1125,7 @@ async function saveBackground(page, mode, value) {
     else delete backgroundCache[page];
     setLive('背景已保存。');
     if (typeof bridge !== 'undefined' && bridge.card && typeof bridge.card.requestRefresh === 'function') {
-      try { bridge.card.requestRefresh(); } catch (_) { /* repaint is best-effort */ }
+      try { await Promise.resolve(bridge.card.requestRefresh()); } catch (_) { /* snapshot is saved; repaint is best-effort */ }
     }
   } catch (error) {
     showActionError(error, 'background', { page, mode, value: mode === 'custom' ? value : null });

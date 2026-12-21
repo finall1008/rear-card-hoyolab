@@ -4,11 +4,15 @@ import { SettingsService } from '../lib/service.mjs';
 import { initialState } from '../lib/state.mjs';
 import { GAMES, HoyoError, errorJSON } from '../lib/hoyo.mjs';
 import { buildCardSnapshot } from '../lib/card-state.mjs';
-import { backgroundStorageKey, validateBackgroundInput } from '../lib/backgrounds.mjs';
+import {
+  BACKGROUND_PAGES, BACKGROUND_REVISION_KEY, backgroundStorageKey, defaultBackgroundModes,
+  isBackgroundPage, selectSnapshotBackgrounds, validateBackgroundInput,
+} from '../lib/backgrounds.mjs';
 
 const IDENTITY = 'hoyolab.identity';
 const AUTH = 'hoyolab.auth';
 const SETTINGS = 'hoyolab.settings';
+const CARD_PAGE_KEY = 'hoyolab.card.page';
 const noteKey = game => `hoyolab.note.${game}`;
 const clone = value => JSON.parse(JSON.stringify(value));
 const stamp = db => db.account?.savedAt ?? null;
@@ -95,14 +99,38 @@ export class BridgeStore {
   async flush() { await this.queue; }
 }
 
-async function publishSnapshot(bridge, db, page) {
+// Settings pages have no synchronous readSnapshot(); build the appearance from
+// shared storage so every publish carries the current bounded background set.
+async function readCardAppearance(bridge, db, options = {}) {
+  const modes = defaultBackgroundModes(db.settings?.backgrounds);
+  const stored = {};
+  for (const page of BACKGROUND_PAGES) {
+    if (modes[page] !== 'custom') continue;
+    const value = await bridge.storage.get(backgroundStorageKey(page));
+    if (value && typeof value === 'object' && typeof value.custom === 'string' && value.custom) stored[page] = value;
+  }
+  const storedPage = await bridge.storage.get(CARD_PAGE_KEY);
+  const page = Number.isInteger(options.page) ? options.page
+    : (Number.isInteger(storedPage) && storedPage >= 0 && storedPage <= 4 ? storedPage : undefined);
+  const revision = Number(await bridge.storage.get(BACKGROUND_REVISION_KEY));
+  const effectiveModes = { ...modes };
+  for (const key of BACKGROUND_PAGES) effectiveModes[key] = stored[key] ? 'custom' : 'default';
+  return {
+    backgrounds: selectSnapshotBackgrounds(stored, { page, preferred: options.preferred }),
+    backgroundModes: effectiveModes,
+    backgroundsRevision: Number.isFinite(revision) ? revision : 0,
+    ...(page === undefined ? {} : { page }),
+  };
+}
+
+async function publishSnapshot(bridge, db, options = {}) {
   const owner = stamp(db);
   const [auth, settings] = await Promise.all([bridge.storage.get(AUTH), bridge.storage.get(SETTINGS)]);
   if ((auth?.account?.savedAt ?? null) !== owner) return;
   // The current persisted selection wins over a stale foreground/background mirror.
   const current = { ...db, settings: settings ?? db.settings };
-  const snapshot = buildCardSnapshot(current, bridge.card.readSnapshot());
-  if (Number.isInteger(page) && page >= 0 && page <= 4) snapshot.page = page;
+  const appearance = await readCardAppearance(bridge, current, options);
+  const snapshot = buildCardSnapshot(current, appearance);
   // Display-only fields; no Cookie/SToken/MID/device fingerprint. Await before repaint.
   await bridge.card.saveSnapshot(snapshot);
 }
@@ -131,6 +159,8 @@ export async function createBridgeRuntime(bridge, options = {}) {
           const key = backgroundStorageKey(validated.page);
           if (validated.mode === 'default') await bridge.storage.remove(key);
           else await bridge.storage.set(key, validated.value);
+          const previousRevision = Number(await bridge.storage.get(BACKGROUND_REVISION_KEY)) || 0;
+          await bridge.storage.set(BACKGROUND_REVISION_KEY, Math.max(Date.now(), previousRevision + 1));
           service.settings({ backgrounds: { [validated.page]: validated.mode } });
         },
         '/api/notes/refresh': () => service.refresh(body.game), '/api/account/remove': () => service.remove(),
@@ -139,7 +169,10 @@ export async function createBridgeRuntime(bridge, options = {}) {
       const beforeOwner = stamp(service.db);
       await actions[path]();
       await store.flush();
-      if (['/api/account/remove', '/api/settings', '/api/notes/refresh'].includes(path) || stamp(service.db) !== beforeOwner) await publishSnapshot(bridge, service.db);
+      if (['/api/account/remove', '/api/settings', '/api/notes/refresh', '/api/background'].includes(path) || stamp(service.db) !== beforeOwner) {
+        const preferred = path === '/api/background' && isBackgroundPage(body.page) ? [body.page] : [];
+        await publishSnapshot(bridge, service.db, { preferred });
+      }
       return view();
     } catch (error) {
       const wrapped = new Error('模块操作未完成');
@@ -179,8 +212,8 @@ export async function refreshBackground(bridge) {
   const auth = await bridge.storage.get(AUTH);
   if (refreshed && auth?.account?.savedAt === owner) {
     // An entirely failed refresh leaves the previous frame untouched.
-    const page = await bridge.storage.get('hoyolab.card.page');
-    await publishSnapshot(bridge, service.db, page);
+    const page = await bridge.storage.get(CARD_PAGE_KEY);
+    await publishSnapshot(bridge, service.db, { page });
   }
   return { refreshed };
 }

@@ -14,8 +14,8 @@
 {
   "id": "dev.finall.hoyolab",
   "name": "米游社",
-  "version": "0.1.8",
-  "versionCode": 9,
+  "version": "0.1.9",
+  "versionCode": 10,
   "apiVersion": 2,
   "author": "finall1008",
   "capabilities": ["network", "storage"],
@@ -31,7 +31,7 @@ npm --prefix tools/card-build ci
 node scripts/build-home-assets.mjs
 npm run build:bridge
 node scripts/build-module.mjs
-node tools/card-build/bin/card-build.js dist/module dist/rear-card-hoyolab-0.1.8.zip
+node tools/card-build/bin/card-build.js dist/module dist/rear-card-hoyolab-0.1.9.zip
 ```
 
 构建过程：
@@ -79,6 +79,7 @@ background/
 | `hoyolab.auth` | Token、Cookie、待完成认证状态、角色和每角色指纹 |
 | `hoyolab.settings` | 角色选择、每页背景模式（default/custom） |
 | `hoyolab.background.<page>` | 该页自定义背景的 base64 + 模糊背板；无自定义时不写 |
+| `hoyolab.backgrounds.revision` | 背景修改版本号；每次设置自定义/默认背景后递增 |
 | `hoyolab.note.<game>` | 各游戏便笺、所属账号实例与角色 |
 
 认证步骤等待持久化后返回，设置页重新打开可从存储恢复。后台独立上下文读取同一份数据，只更新便笺和快照；退出或换角期间到达的响应不能恢复已失效账号。
@@ -90,8 +91,9 @@ background/
 - 宿主调度后台 `refresh()`，默认间隔 15 分钟；启用状态和间隔在卡片桥设置，设置网页只保存角色选择。
 - 后台只查询已有认证和选定角色，不进行扫码、角色发现或设备指纹重新生成。
 - 后台网络请求超时为 3 秒，三款游戏按顺序查询；完整接口失败时可能再请求 widget 接口。实际执行受系统调度、省电策略和宿主任务时限影响。
+- 设置页保存背景后写入存储与 `hoyolab.backgrounds.revision`，再把完整背景模式、版本号和在 460K 上限内按当前页优先裁剪的背景子集写入共享快照，随后等待 `bridge.card.requestRefresh()` 通知卡片。
 - 手动刷新等待 `bridge.card.saveSnapshot()` 完成后返回展示快照。
-- 卡片入口同步读取已有快照，并在宿主 `bridge.card.onRefresh` 通知时重新读取；静止时无常驻帧循环。
+- 卡片入口同步读取快照中的数据与背景首帧；运行中每秒检查共享快照、在 `visibilitychange`/息屏恢复时应用背景版本变化，并通过 `bridge.card.onRefresh` 重读。
 - 单游戏失败保留对应成功缓存；后台全部失败保留已有快照；清除账号会清空展示数据。
 
 ## 验证范围

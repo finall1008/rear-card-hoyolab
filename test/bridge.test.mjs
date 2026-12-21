@@ -77,6 +77,27 @@ test('bridge stores per-page custom backgrounds outside the card package', async
   const reset = await runtime.request('GET', '/api/state');
   assert.equal(reset.settings.backgrounds.home, 'default');
 });
+test('background changes publish bounded appearance snapshot without settings readSnapshot', async () => {
+  const { api, data, snapshots } = fixture();
+  delete api.card.readSnapshot;
+  const runtime = await login(api);
+  data.set('hoyolab.card.page', 2);
+  const custom = 'data:image/jpeg;base64,' + 'C'.repeat(2048);
+  const customBlur = 'data:image/jpeg;base64,' + 'D'.repeat(512);
+  await runtime.request('POST', '/api/background', { page: 'genshin', mode: 'custom', custom, customBlur, width: 912, height: 596 });
+  const saved = snapshots.at(-1);
+  assert.equal(saved.page, 2);
+  assert.equal(saved.backgrounds.genshin.custom, custom);
+  assert.equal(saved.backgroundModes.genshin, 'custom');
+  assert.equal(saved.backgroundModes.home, 'default');
+  assert.equal(saved.backgroundsRevision, data.get('hoyolab.backgrounds.revision'));
+  await runtime.request('POST', '/api/background', { page: 'genshin', mode: 'default' });
+  const reset = snapshots.at(-1);
+  assert.equal(reset.backgrounds.genshin, undefined);
+  assert.equal(reset.backgroundModes.genshin, 'default');
+  assert.ok(reset.backgroundsRevision > saved.backgroundsRevision);
+  assertPublic(reset);
+});
 test('bridge transport uses native request with explicit Cookie/DS, not Profile cookies or fetch', async () => {
   const { api, calls } = fixture();
   const transport = bridgeTransport(api);
