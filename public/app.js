@@ -942,8 +942,8 @@ const BACKGROUND_ITEMS = [
   { id: 'zzz', name: '绝区零', hint: '默认：绝区零角色图' },
 ];
 const BACKGROUND_DEFAULT_MODES = { home: 'default', genshin: 'default', hsr: 'default', zzz: 'default' };
-const MAX_BACKGROUND_SHARP = 180 * 1024;
-const MAX_BACKGROUND_BLUR = 30 * 1024;
+const MAX_BACKGROUND_SHARP = 66 * 1024;
+const MAX_BACKGROUND_BLUR = 15 * 1024;
 const backgroundCache = {};
 const backgroundLoading = new Set();
 const backgroundBusy = new Set();
@@ -1060,7 +1060,7 @@ function backgroundBlur(canvas, outW, outH) {
   }
   let quality = 0.62;
   let url = blur.toDataURL('image/jpeg', quality);
-  while (url.length > MAX_BACKGROUND_BLUR && quality > 0.4) {
+  while (url.length > MAX_BACKGROUND_BLUR && quality > 0.28) {
     quality -= 0.06;
     url = blur.toDataURL('image/jpeg', quality);
   }
@@ -1095,8 +1095,8 @@ function prepareBackgroundFile(file) {
         ctx.drawImage(image, (iw - cropW) / 2, (ih - cropH) / 2, cropW, cropH, 0, 0, outW, outH);
         let quality = 0.82;
         let custom = canvas.toDataURL('image/jpeg', quality);
-        while (custom.length > MAX_BACKGROUND_SHARP && quality > 0.4) {
-          quality -= 0.08;
+        while (custom.length > MAX_BACKGROUND_SHARP && quality > 0.24) {
+          quality -= 0.06;
           custom = canvas.toDataURL('image/jpeg', quality);
         }
         if (custom.length > MAX_BACKGROUND_SHARP) throw new Error('图片压缩后仍然过大，请换一张。');
