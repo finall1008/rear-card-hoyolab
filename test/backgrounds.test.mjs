@@ -34,9 +34,9 @@ test('snapshot background selection keeps the active page first inside the size 
   const image = (fill, size) => ({ custom: 'data:image/jpeg;base64,' + fill.repeat(size), customBlur: 'data:image/jpeg;base64,' + fill.repeat(16), updatedAt: '2026-12-22T00:00:00Z' });
   const all = { home: image('H', 1000), genshin: image('G', 1000), hsr: image('S', 1000), zzz: image('Z', 1000) };
   assert.deepEqual(Object.keys(selectSnapshotBackgrounds(all, { page: 2 })).sort(), ['genshin', 'home', 'hsr', 'zzz']);
-  const big = { home: image('H', 100000), genshin: image('G', 100000), hsr: image('S', 100000), zzz: image('Z', 100000) };
-  const selected = selectSnapshotBackgrounds(big, { page: 3, preferred: ['zzz'], limit: 260 * 1024 });
+  const big = { home: image('H', 90000), genshin: image('G', 90000), hsr: image('S', 90000), zzz: image('Z', 90000) };
+  const selected = selectSnapshotBackgrounds(big, { page: 3, preferred: ['zzz'], limit: 190 * 1024 });
   assert.deepEqual(Object.keys(selected), ['hsr', 'zzz']);
-  assert.ok(JSON.stringify(selected).length <= 260 * 1024);
-  assert.equal(SNAPSHOT_BACKGROUND_LIMIT, 460 * 1024);
+  assert.ok(JSON.stringify(selected).length <= 190 * 1024);
+  assert.equal(SNAPSHOT_BACKGROUND_LIMIT, 216 * 1024);
 });
