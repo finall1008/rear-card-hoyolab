@@ -389,6 +389,7 @@ async function loadState() {
     await getState();
     clearActionError();
     setLive('');
+    migrateStoredBackgrounds();
   } catch (error) {
     showActionError(error, 'state');
     setLive('尚未读到状态。');
@@ -942,8 +943,8 @@ const BACKGROUND_ITEMS = [
   { id: 'zzz', name: '绝区零', hint: '默认：绝区零角色图' },
 ];
 const BACKGROUND_DEFAULT_MODES = { home: 'default', genshin: 'default', hsr: 'default', zzz: 'default' };
-const MAX_BACKGROUND_SHARP = 66 * 1024;
-const MAX_BACKGROUND_BLUR = 15 * 1024;
+const MAX_BACKGROUND_SHARP = 60 * 1024;
+const MAX_BACKGROUND_BLUR = 12 * 1024;
 const backgroundCache = {};
 const backgroundLoading = new Set();
 const backgroundBusy = new Set();
@@ -1060,11 +1061,43 @@ function backgroundBlur(canvas, outW, outH) {
   }
   let quality = 0.62;
   let url = blur.toDataURL('image/jpeg', quality);
-  while (url.length > MAX_BACKGROUND_BLUR && quality > 0.28) {
+  while (url.length > MAX_BACKGROUND_BLUR && quality > 0.16) {
     quality -= 0.06;
     url = blur.toDataURL('image/jpeg', quality);
   }
   return url;
+}
+
+function encodeBackgroundImage(image) {
+  const aspect = 912 / 596;
+  const iw = image.naturalWidth || image.width;
+  const ih = image.naturalHeight || image.height;
+  if (!iw || !ih) throw new Error('无法读取图片尺寸。');
+  let cropW;
+  let cropH;
+  if (iw / ih > aspect) { cropH = ih; cropW = ih * aspect; }
+  else { cropW = iw; cropH = iw / aspect; }
+  const scale = Math.min(1, 912 / cropW, 596 / cropH);
+  const outW = Math.max(1, Math.round(cropW * scale));
+  const outH = Math.max(1, Math.round(cropH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('浏览器不支持图片压缩。');
+  ctx.fillStyle = '#0b1018';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.drawImage(image, (iw - cropW) / 2, (ih - cropH) / 2, cropW, cropH, 0, 0, outW, outH);
+  let quality = 0.82;
+  let custom = canvas.toDataURL('image/jpeg', quality);
+  while (custom.length > MAX_BACKGROUND_SHARP && quality > 0.12) {
+    quality -= 0.06;
+    custom = canvas.toDataURL('image/jpeg', quality);
+  }
+  if (custom.length > MAX_BACKGROUND_SHARP) throw new Error('图片压缩后仍然过大，请换一张。');
+  const customBlur = backgroundBlur(canvas, outW, outH);
+  if (!customBlur || customBlur.length > MAX_BACKGROUND_BLUR) throw new Error('模糊背板生成失败。');
+  return { custom, customBlur, width: outW, height: outH };
 }
 
 function prepareBackgroundFile(file) {
@@ -1073,37 +1106,7 @@ function prepareBackgroundFile(file) {
     if (file.size > 25 * 1024 * 1024) { reject(new Error('图片超过 25MB，请换一张。')); return; }
     const image = new Image();
     image.onload = () => {
-      try {
-        const aspect = 912 / 596;
-        const iw = image.naturalWidth || image.width;
-        const ih = image.naturalHeight || image.height;
-        if (!iw || !ih) throw new Error('无法读取图片尺寸。');
-        let cropW;
-        let cropH;
-        if (iw / ih > aspect) { cropH = ih; cropW = ih * aspect; }
-        else { cropW = iw; cropH = iw / aspect; }
-        const scale = Math.min(1, 912 / cropW, 596 / cropH);
-        const outW = Math.max(1, Math.round(cropW * scale));
-        const outH = Math.max(1, Math.round(cropH * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = outW;
-        canvas.height = outH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw new Error('浏览器不支持图片压缩。');
-        ctx.fillStyle = '#0b1018';
-        ctx.fillRect(0, 0, outW, outH);
-        ctx.drawImage(image, (iw - cropW) / 2, (ih - cropH) / 2, cropW, cropH, 0, 0, outW, outH);
-        let quality = 0.82;
-        let custom = canvas.toDataURL('image/jpeg', quality);
-        while (custom.length > MAX_BACKGROUND_SHARP && quality > 0.24) {
-          quality -= 0.06;
-          custom = canvas.toDataURL('image/jpeg', quality);
-        }
-        if (custom.length > MAX_BACKGROUND_SHARP) throw new Error('图片压缩后仍然过大，请换一张。');
-        const customBlur = backgroundBlur(canvas, outW, outH);
-        if (!customBlur || customBlur.length > MAX_BACKGROUND_BLUR) throw new Error('模糊背板生成失败。');
-        resolve({ custom, customBlur, width: outW, height: outH });
-      } catch (error) { reject(error); }
+      try { resolve(encodeBackgroundImage(image)); } catch (error) { reject(error); }
     };
     image.onerror = () => reject(new Error('图片无法解码，请换一张。'));
     const reader = new FileReader();
@@ -1111,6 +1114,52 @@ function prepareBackgroundFile(file) {
     reader.onerror = () => reject(new Error('图片无法读取。'));
     reader.readAsDataURL(file);
   });
+}
+
+let backgroundMigrationStarted = false;
+function decodeBackgroundImage(src) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      try { resolve(encodeBackgroundImage(image)); } catch (error) { reject(error); }
+    };
+    image.onerror = () => reject(new Error('旧背景图无法解码。'));
+    image.src = src;
+  });
+}
+
+// Older versions allowed 180K+30K per page; such four pages cannot fit the
+// shared snapshot, so recompress them once when the settings page opens.
+async function migrateStoredBackgrounds() {
+  if (backgroundMigrationStarted) return;
+  backgroundMigrationStarted = true;
+  let changed = false;
+  try {
+    for (const item of BACKGROUND_ITEMS) {
+      if (backgroundModes()[item.id] !== 'custom') continue;
+      let payload;
+      try { payload = await fetchJson('GET', `/api/background/${item.id}`, undefined, 15000); }
+      catch (_) { continue; }
+      const value = payload && payload.value;
+      if (!value || typeof value.custom !== 'string' || !value.custom) continue;
+      const customOk = value.custom.length <= MAX_BACKGROUND_SHARP;
+      const blurOk = typeof value.customBlur === 'string' && value.customBlur.length <= MAX_BACKGROUND_BLUR;
+      if (customOk && blurOk) { backgroundCache[item.id] = value; continue; }
+      try {
+        const encoded = await decodeBackgroundImage(value.custom);
+        await post('/api/background', { page: item.id, mode: 'custom', ...encoded }, 30000);
+        backgroundCache[item.id] = encoded;
+        changed = true;
+      } catch (_) { /* leave this page for manual re-selection */ }
+    }
+    if (changed) {
+      renderBackgrounds();
+      setLive('旧背景图已自动压缩并同步到卡片。');
+      if (typeof bridge !== 'undefined' && bridge.card && typeof bridge.card.requestRefresh === 'function') {
+        try { await Promise.resolve(bridge.card.requestRefresh()); } catch (_) { /* saved snapshot still applies */ }
+      }
+    }
+  } catch (_) { /* best-effort migration; user can re-select the image */ }
 }
 
 async function saveBackground(page, mode, value) {
