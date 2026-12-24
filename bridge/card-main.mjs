@@ -13,7 +13,26 @@ import { bridgeCardProvider } from './card-provider.mjs';
 
   var PAGE_BACKGROUND_KEYS = ['home', 'home', 'genshin', 'hsr', 'zzz'];
   var CARD_PAGE_KEY = 'hoyolab.card.page';
+  var LOCAL_PAGE_KEY = 'hoyolab.localPage';
   var REFRESH_TIMEOUT_MS = 30000;
+
+  function readLocalPage() {
+    try {
+      if (typeof localStorage === 'undefined') return undefined;
+      var raw = localStorage.getItem(LOCAL_PAGE_KEY);
+      if (raw === null || raw === '') return undefined;
+      var num = Number(raw);
+      return Number.isInteger(num) && num >= 0 && num <= 4 ? num : undefined;
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  function saveLocalPage(page) {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(LOCAL_PAGE_KEY, String(page));
+    } catch (_) { /* ignore */ }
+  }
 
   function fail(message) {
     if (typeof bridge !== 'undefined' && bridge.log) {
@@ -46,6 +65,8 @@ import { bridgeCardProvider } from './card-provider.mjs';
     }
     var provider = bridgeCardProvider(bridge);
     var cachedSnapshot = typeof bridge.card.readSnapshot === 'function' ? bridge.card.readSnapshot() : null;
+    var localInitialPage = readLocalPage();
+    var initialPageValue = localInitialPage !== undefined ? localInitialPage : (cachedSnapshot && cachedSnapshot.page);
     var loadedBackgrounds = {};
     var currentPage = 1;
     var pageRevision = 0;
@@ -123,18 +144,8 @@ import { bridgeCardProvider } from './card-provider.mjs';
     dataSignature = snapshotDataSignature(cachedSnapshot);
 
     function savePage() {
-      if (bridge.card.saveSnapshot) {
-        var base = typeof bridge.card.readSnapshot === 'function' ? bridge.card.readSnapshot() : null;
-        var next = {};
-        if (base && typeof base === 'object') {
-          for (var key in base) {
-            if (Object.prototype.hasOwnProperty.call(base, key)) next[key] = base[key];
-          }
-        }
-        next.page = currentPage;
-        var pending = bridge.card.saveSnapshot(next);
-        if (pending && pending.catch) pending.catch(function (error) { fail('页码快照保存失败: ' + error); });
-      }
+      // 页码仅同步写轻量 localStorage + bridge.storage，不重传含自定义背景的整份大快照。
+      saveLocalPage(currentPage);
       bridge.storage.set(CARD_PAGE_KEY, currentPage).catch(function (error) { fail('页码保存失败: ' + error); });
     }
 
@@ -168,7 +179,7 @@ import { bridgeCardProvider } from './card-provider.mjs';
     var controller = globalThis.HoyoCard.mount({
       canvas: canvas,
       initialSnapshot: provider.initialSnapshot,
-      initialPage: cachedSnapshot && cachedSnapshot.page,
+      initialPage: initialPageValue,
       backgrounds: loadedBackgrounds,
       refresh: function (scope) {
         return refreshWithTimeout(provider.refresh(scope), REFRESH_TIMEOUT_MS).then(applyRefreshedSnapshot);
@@ -184,17 +195,18 @@ import { bridgeCardProvider } from './card-provider.mjs';
       var initialPage = controller.getState().page;
       if (typeof initialPage === 'number' && initialPage >= 0) currentPage = initialPage;
     } catch (_) { /* keep home */ }
-    if (!cachedSnapshot || cachedSnapshot.page === undefined) {
+    if (initialPageValue === undefined) {
       var initialPageRevision = pageRevision;
       bridge.storage.get(CARD_PAGE_KEY).then(function (value) {
         if (pageRevision !== initialPageRevision || typeof value !== 'number') return;
+        saveLocalPage(value);
         controller.goTo(value);
       }).catch(function (error) { fail('页码读取失败: ' + error); });
     }
 
-    function applySharedSnapshot(force) {
-      if (typeof bridge.card.readSnapshot !== 'function') return;
-      var next = bridge.card.readSnapshot();
+    function applySharedSnapshot(force, incoming) {
+      var next = incoming !== undefined ? incoming
+        : (typeof bridge.card.readSnapshot === 'function' ? bridge.card.readSnapshot() : null);
       if (!next || typeof next !== 'object') return;
       var nextData = snapshotDataSignature(next);
       if (nextData !== dataSignature) {
@@ -208,6 +220,12 @@ import { bridgeCardProvider } from './card-provider.mjs';
       }
     }
 
+    if (typeof bridge.card.onSnapshotChange === 'function') {
+      bridge.card.onSnapshotChange(function (next) {
+        try { applySharedSnapshot(false, next); } catch (error) { fail('快照更新失败: ' + error); }
+      });
+    }
+
     if (typeof bridge.card.onRefresh === 'function') {
       bridge.card.onRefresh(function () {
         try { applySharedSnapshot(true); } catch (error) { fail('快照重读失败: ' + error); }
@@ -219,7 +237,6 @@ import { bridgeCardProvider } from './card-provider.mjs';
     var wasHidden = !!(hostDocument && (hostDocument.hidden === true || hostDocument.visibilityState === 'hidden'));
     var lastFrame = null;
     var resumePending = false;
-    var snapshotCheckedAt = 0;
     function isHidden() {
       return !!(hostDocument && (hostDocument.hidden === true || hostDocument.visibilityState === 'hidden'));
     }
@@ -227,16 +244,12 @@ import { bridgeCardProvider } from './card-provider.mjs';
       wasHidden = false;
       resumePending = false;
       lastFrame = Date.now();
-      snapshotCheckedAt = lastFrame;
       applySharedSnapshot(true);
     }
     function observeFrame() {
       var time = Date.now();
       if (!isHidden() && (resumePending || (lastFrame !== null && time - lastFrame > 1000))) {
         resume();
-      } else if (!isHidden() && time - snapshotCheckedAt >= 1000) {
-        snapshotCheckedAt = time;
-        applySharedSnapshot(false);
       }
       lastFrame = time;
       if (typeof hostWindow.requestAnimationFrame === 'function') hostWindow.requestAnimationFrame(observeFrame);

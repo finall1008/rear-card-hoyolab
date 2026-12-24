@@ -7,9 +7,11 @@ import { BACKGROUND_PAGES, selectSnapshotBackgrounds } from '../lib/backgrounds.
 const source = (await readFile(new URL('../bridge/card-main.mjs', import.meta.url), 'utf8'))
   .replace(/^import .*;\n/gm, '');
 
-test('card entry restores the snapshot page and saves every flip before asynchronous background reads', async () => {
+test('card entry restores page from localStorage/snapshot and flips without re-uploading heavy snapshot', async () => {
   let snapshot = { schema: 1, games: {}, page: 0 };
+  let saveSnapshotCalls = 0;
   const storage = new Map();
+  const local = new Map();
   let options;
   const bridge = {
     storage: {
@@ -18,13 +20,14 @@ test('card entry restores the snapshot page and saves every flip before asynchro
     },
     card: {
       readSnapshot: () => snapshot,
-      saveSnapshot: async value => { snapshot = value; },
+      saveSnapshot: async value => { saveSnapshotCalls++; snapshot = value; },
       onRefresh: () => {},
     },
     log: { error: message => assert.fail(message) },
   };
   const context = {
     bridge, setTimeout, clearTimeout,
+    localStorage: { getItem: k => local.get(k) ?? null, setItem: (k, v) => local.set(k, v) },
     BACKGROUND_PAGES, selectSnapshotBackgrounds,
     document: { getElementById: () => ({}) },
     bridgeCardProvider: () => ({ initialSnapshot: snapshot }),
@@ -38,10 +41,11 @@ test('card entry restores the snapshot page and saves every flip before asynchro
   vm.runInNewContext(source, context);
   assert.equal(options.initialPage, 0);
   options.onPageChange(4);
-  assert.equal(snapshot.page, 4, '页码必须立即进入宿主快照');
+  assert.equal(local.get('hoyolab.localPage'), '4', '页码必须立即同步写入轻量 localStorage');
   assert.equal(storage.get('hoyolab.card.page'), 4);
+  assert.equal(saveSnapshotCalls, 0, '翻页不重传整份含背景大图快照');
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(snapshot.page, 4, '异步背景缓存不能重置页码');
+  assert.equal(local.get('hoyolab.localPage'), '4', '异步背景缓存不能重置页码');
 });
 
 test('tapping empty space during a page slide does not leave it halfway', async () => {
@@ -84,7 +88,7 @@ test('tapping empty space during a page slide does not leave it halfway', async 
   assert.equal(frames.size, 0, '滑动结束后停止申请帧');
   card.destroy();
 });
-test('card applies shared snapshot background revisions without waiting for onRefresh', async () => {
+test('card applies shared snapshot background revisions via onSnapshotChange without per-second polling', async () => {
   const oldBackground = { custom: 'data:image/jpeg;base64,OLD', customBlur: 'data:image/jpeg;base64,OLDB', width: 912, height: 596, updatedAt: '2026-12-22T00:00:00Z' };
   const newBackground = { custom: 'data:image/jpeg;base64,NEW', customBlur: 'data:image/jpeg;base64,NEWB', width: 912, height: 596, updatedAt: '2026-12-22T00:01:00Z' };
   const storage = new Map([['hoyolab.background.genshin', oldBackground]]);
@@ -97,6 +101,8 @@ test('card applies shared snapshot background revisions without waiting for onRe
   let options;
   let backgrounds;
   let currentSnapshot;
+  let onSnapshotChangeCb = null;
+  let readCount = 0;
   let now = 0;
   const frames = [];
   const bridge = {
@@ -105,9 +111,10 @@ test('card applies shared snapshot background revisions without waiting for onRe
       set: async (key, value) => { storage.set(key, value); },
     },
     card: {
-      readSnapshot: () => snapshot,
+      readSnapshot: () => { readCount++; return snapshot; },
       saveSnapshot: async value => { snapshot = value; },
       onRefresh: () => {},
+      onSnapshotChange: fn => { onSnapshotChangeCb = fn; },
     },
     log: { error: message => assert.fail(message) },
   };
@@ -134,7 +141,13 @@ test('card applies shared snapshot background revisions without waiting for onRe
   vm.runInNewContext(source, context);
   assert.equal(options.initialPage, 2);
   assert.equal(backgrounds.genshin.custom, oldBackground.custom);
+  assert.equal(typeof onSnapshotChangeCb, 'function');
   await new Promise(resolve => setImmediate(resolve));
+
+  const readsBeforeFrames = readCount;
+  now = 500; frames.shift()(now);
+  now = 1000; frames.shift()(now);
+  assert.equal(readCount, readsBeforeFrames, '正常运行帧不轮询 readSnapshot');
 
   storage.set('hoyolab.background.genshin', newBackground);
   snapshot = {
@@ -142,11 +155,9 @@ test('card applies shared snapshot background revisions without waiting for onRe
     backgrounds: { genshin: newBackground },
     backgroundsRevision: 2,
   };
-  now = 2500;
-  assert.ok(frames.length > 0, '卡片帧循环负责检查共享快照');
-  frames.shift()(now);
+  onSnapshotChangeCb(snapshot);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(backgrounds.genshin.custom, newBackground.custom, '背景修订立即应用到运行中的卡片');
+  assert.equal(backgrounds.genshin.custom, newBackground.custom, '背景修订经 onSnapshotChange 立即应用到运行中的卡片');
 
   storage.delete('hoyolab.background.genshin');
   snapshot = {
@@ -155,8 +166,7 @@ test('card applies shared snapshot background revisions without waiting for onRe
     backgroundModes: { home: 'default', genshin: 'default', hsr: 'default', zzz: 'default' },
     backgroundsRevision: 3,
   };
-  now = 4000;
-  frames.shift()(now);
+  onSnapshotChangeCb(snapshot);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(backgrounds.genshin, undefined, '恢复默认背景后立即清除自定义背景');
   assert.equal(currentSnapshot, undefined, '未改变的用量快照不触发重复 setSnapshot');

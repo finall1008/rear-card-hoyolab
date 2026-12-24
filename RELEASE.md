@@ -1,6 +1,11 @@
-# 米游社背屏卡片 0.1.14
+# 米游社背屏卡片 0.1.15
 
 作者：[finall1008](https://github.com/finall1008)。运行环境：Rear Card Bridge API 2。
+
+## 0.1.15 更新
+
+- 优化 QuickJS 内存与跨进程回传压力：翻页仅同步保存本地页码（`localStorage` + `bridge.storage`），不再把整份含自定义背景的共享快照回传给宿主。
+- 移除卡片每秒定时 `readSnapshot()` 轮询，改为通过卡片桥 `onSnapshotChange` 事件推送并在亮屏恢复时按需同步，降低高图库占用下的 `InternalError: out of memory` 风险。
 
 ## 0.1.14 更新
 
@@ -54,7 +59,7 @@
 
 ## 安装
 
-下载 `rear-card-hoyolab-0.1.14.zip`，在支持 API 2 的卡片桥中导入。打开模块设置扫码登录，选择角色并保存，将卡片应用到背屏。
+下载 `rear-card-hoyolab-0.1.15.zip`，在支持 API 2 的卡片桥中导入。打开模块设置扫码登录，选择角色并保存，将卡片应用到背屏。
 
 完整便笺接口失败时可能使用 widget 数据，该接口跟随米游社默认角色。设置页显示实际来源，卡片不显示 widget 来源的昵称和 UID。
 
